@@ -108,7 +108,7 @@ def generar_guion(cancion1, cancion2, estado_previo):
     Solo dame el texto para leer. Sin emojis ni acotaciones.
     """
     
-    model = genai.GenerativeModel('gemma-3-1b-it') 
+    model = genai.GenerativeModel('gemma-3-27b-it') 
     response = model.generate_content(prompt)
     return response.text.replace("*", "").strip()
 
