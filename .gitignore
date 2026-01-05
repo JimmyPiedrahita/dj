@@ -1,0 +1,9 @@
+.env
+
+biblioteca.json
+
+songs/*
+
+!songs/.gitkeep
+
+*.mp3
