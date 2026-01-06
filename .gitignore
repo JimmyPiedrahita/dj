@@ -8,5 +8,6 @@ songs/*
 !songs/.gitkeep
 
 *.mp3
+*.wav
 
 entornodj/
