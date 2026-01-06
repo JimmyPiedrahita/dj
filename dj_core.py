@@ -3,30 +3,27 @@ import random
 import os
 import time
 import asyncio
-import google.generativeai as genai
+import warnings
 import edge_tts
 from pydub import AudioSegment
 import pygame
 from dotenv import load_dotenv
+import google.generativeai as genai
 
+warnings.filterwarnings("ignore")
 load_dotenv()
 
-# --- CONFIGURACION ---
 API_KEY_GEMINI = os.getenv("GOOGLE_API_KEY") 
-VOZ_DJ = "es-CO-SalomeNeural" 
-VELOCIDAD = "+30%" 
-TONO = "+10Hz"       
-
+VOZ_RESPALDO = "es-CO-SalomeNeural" 
+VELOCIDAD_RESPALDO = "+30%" 
+TONO_RESPALDO = "+2Hz"
 ARCHIVO_BIBLIOTECA = "biblioteca.json"
-ARCHIVO_SALIDA = "sesion_live.mp3" # Nombre fijo para el archivo temporal
+ARCHIVO_SALIDA = "sesion_live.mp3" 
 ARCHIVO_ESTADO = "estado_dj.json"
-
 TIEMPO_CROSSFADE = 8000 
 TIEMPO_EXPIRACION = 1800 
 
 genai.configure(api_key=API_KEY_GEMINI)
-
-# Inicializar el mixer de Pygame una sola vez
 pygame.mixer.init()
 
 # --- GESTION DE MEMORIA ---
@@ -57,7 +54,6 @@ def seleccionar_bloque_dinamico(datos):
     cantidad = random.choices([1, 2, 3], weights=[20, 50, 30], k=1)[0]
     playlist = []
     
-    # Intenta no repetir la ultima si es posible (simple check)
     c_actual = random.choice(datos)
     playlist.append(c_actual)
     
@@ -113,6 +109,7 @@ def generar_guion_avanzado(playlist, estado_previo):
     elif estilo_actual == "MINIMALISTA":
         instrucciones_estilo = "Sé extremadamente breve. Menos de 15 palabras."
 
+    prompts_rules = "REGLAS: Natural, sin saludos repetitivos. Max 35 palabras. Texto plano."
     prompt = f"""
     Eres 'Livi', DJ profesional.
     SITUACION: '{c1['titulo']}' de {c1['artista']} (Género: {c1['genero']}).
@@ -120,23 +117,39 @@ def generar_guion_avanzado(playlist, estado_previo):
     Contexto previo: {contexto_txt}
     ESTILO: {estilo_actual}.
     INSTRUCCION: {instrucciones_estilo}
-    REGLAS: Natural, sin saludos repetitivos. Max 35 palabras. Texto plano.
+    {prompts_rules}
     """
     
-    model = genai.GenerativeModel('gemma-3-27b-it') 
-    response = model.generate_content(prompt)
-    return response.text.replace("*", "").strip()
+    modelos = ['gemma-3-27b-it', 'gemini-1.5-flash']
+    
+    for nombre_modelo in modelos:
+        try:
+            model = genai.GenerativeModel(nombre_modelo)
+            response = model.generate_content(prompt)
+            if response.text:
+                return response.text.replace("*", "").strip()
+        except Exception:
+            continue
+            
+    return "¡Vamos con la música!"
 
-async def generar_audio_tts(texto, salida="voz_dj.mp3"):
-    print(f"Generando voz...")
-    comunicate = edge_tts.Communicate(text=texto, voice=VOZ_DJ, rate=VELOCIDAD, pitch=TONO)
+# --- FUNCION DE VOZ (EDGE-TTS) ---
+async def generar_audio_inteligente(texto, salida="voz_dj.mp3"):
+    print(f"🗣️ Generando voz con Edge-TTS...")
+    comunicate = edge_tts.Communicate(
+        text=texto, 
+        voice=VOZ_RESPALDO, 
+        rate=VELOCIDAD_RESPALDO, 
+        pitch=TONO_RESPALDO
+    )
     await comunicate.save(salida)
     return salida
 
 def crear_sesion_mix(ruta_voz, playlist):
     print(f"Mezclando audio...")
     try:
-        voz = AudioSegment.from_mp3(ruta_voz)
+        # from_file detecta automáticamente el formato
+        voz = AudioSegment.from_file(ruta_voz)
         voz = voz + 2 
         
         mix_total = AudioSegment.from_file(playlist[0]['ruta'])
@@ -162,20 +175,16 @@ def crear_sesion_mix(ruta_voz, playlist):
     except Exception as e:
         print(f"Error mezcla: {e}")
 
-# --- NUEVA FUNCION DE REPRODUCCION ---
 def reproducir_bloque_y_esperar(archivo):
     print("🔴 AL AIRE - Reproduciendo bloque...")
     
-    # Cargar y reproducir
     pygame.mixer.music.load(archivo)
     pygame.mixer.music.play()
     
-    # Bucle de espera: Mientras la musica suene, el codigo espera aqui
     while pygame.mixer.music.get_busy():
-        time.sleep(1) # Revisa cada 1 segundo si sigue sonando
+        time.sleep(1) 
         
     print("⏹️ Bloque finalizado.")
-    # Descargar el archivo del mixer para poder sobreescribirlo luego
     pygame.mixer.music.unload() 
 
 def main():
@@ -184,7 +193,6 @@ def main():
     
     biblioteca = cargar_biblioteca()
     
-    # --- BUCLE INFINITO (RADIO MODE) ---
     while True:
         try:
             estado = cargar_estado()
@@ -196,28 +204,26 @@ def main():
             print("Playlist:")
             for c in playlist: print(f" - {c['titulo']}")
 
-            # 2. Producir (Gemini + TTS + Mix)
+            # 2. Producir
             guion = generar_guion_avanzado(playlist, estado)
-            print(f"Livi: {guion}")
+            print(f"Livi dice: {guion}")
             
-            archivo_voz = asyncio.run(generar_audio_tts(guion))
+            # 3. Voz y Mezcla
+            archivo_voz = asyncio.run(generar_audio_inteligente(guion))
             crear_sesion_mix(archivo_voz, playlist)
             
-            # 3. Guardar estado
+            # 4. Guardar y Reproducir
             guardar_estado(playlist[-1])
-            
-            # 4. REPRODUCIR (Esto detiene el codigo hasta que acabe la musica)
             reproducir_bloque_y_esperar(ARCHIVO_SALIDA)
             
-            print("\n--- Generando siguiente bloque (Espacio Publicitario/Procesamiento) ---\n")
-            # Aqui hay un pequeño silencio mientras se crea el siguiente bloque
+            print("\n--- Generando siguiente bloque ---\n")
             
         except KeyboardInterrupt:
             print("\nApagando radio...")
             break
         except Exception as e:
             print(f"Error en el ciclo: {e}")
-            time.sleep(5) # Esperar un poco antes de reintentar si falla
+            time.sleep(5) 
 
 if __name__ == "__main__":
     main()
