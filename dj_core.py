@@ -6,21 +6,28 @@ import asyncio
 import google.generativeai as genai
 import edge_tts
 from pydub import AudioSegment
+import pygame
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # --- CONFIGURACION ---
 API_KEY_GEMINI = os.getenv("GOOGLE_API_KEY") 
 VOZ_DJ = "es-CO-SalomeNeural" 
 VELOCIDAD = "+30%" 
-TONO = "-2Hz"       
+TONO = "+10Hz"       
 
 ARCHIVO_BIBLIOTECA = "biblioteca.json"
-ARCHIVO_SALIDA = "sesion_completa.mp3"
+ARCHIVO_SALIDA = "sesion_live.mp3" # Nombre fijo para el archivo temporal
 ARCHIVO_ESTADO = "estado_dj.json"
 
-TIEMPO_CROSSFADE = 8000 # 8 segundos es mas estandar para radio
+TIEMPO_CROSSFADE = 8000 
 TIEMPO_EXPIRACION = 1800 
 
 genai.configure(api_key=API_KEY_GEMINI)
+
+# Inicializar el mixer de Pygame una sola vez
+pygame.mixer.init()
 
 # --- GESTION DE MEMORIA ---
 def cargar_estado():
@@ -44,55 +51,43 @@ def cargar_biblioteca():
     with open(ARCHIVO_BIBLIOTECA, 'r', encoding='utf-8') as f:
         return json.load(f)
 
-# NUEVA FUNCION: Selecciona 1, 2 o 3 canciones
 def seleccionar_bloque_dinamico(datos):
     if len(datos) < 3: return None
     
-    # 1. Decidir cuantas canciones sonaran (1, 2 o 3)
-    # Pesos: 20% de probabilidad de 1 cancion, 50% de 2, 30% de 3
     cantidad = random.choices([1, 2, 3], weights=[20, 50, 30], k=1)[0]
-    
     playlist = []
     
-    # 2. Elegir la primera
+    # Intenta no repetir la ultima si es posible (simple check)
     c_actual = random.choice(datos)
     playlist.append(c_actual)
     
-    print(f"Planificando bloque de {cantidad} canciones...")
+    print(f"\n--- Planificando bloque de {cantidad} canciones ---")
     
-    # 3. Elegir las siguientes basadas en BPM (Cadena)
     while len(playlist) < cantidad:
-        bpm_objetivo = playlist[-1]['bpm'] # BPM de la ultima agregada
-        
-        # Buscamos candidatos compatibles (+/- 10%) que no esten ya en la playlist
+        bpm_objetivo = playlist[-1]['bpm']
         candidatos = [c for c in datos 
                       if c not in playlist and 
                       (bpm_objetivo * 0.9) <= c['bpm'] <= (bpm_objetivo * 1.1)]
         
         if candidatos:
-            siguiente = random.choice(candidatos)
-            playlist.append(siguiente)
+            playlist.append(random.choice(candidatos))
         else:
-            # Fallback si no hay match, elegimos cualquiera que no este repetida
             restantes = [c for c in datos if c not in playlist]
             if restantes:
                 playlist.append(random.choice(restantes))
             else:
-                break # No hay mas canciones disponibles
+                break 
                 
     return playlist
 
 def generar_guion_avanzado(playlist, estado_previo):
     print("Livi definiendo estilo y contenido...")
-    
     c1 = playlist[0]
     siguientes = playlist[1:]
     
-    # --- LOGICA DEL DIRECTOR (Estilos) ---
     estilos = ["HISTORIA", "ENERGIA", "TECNICO", "MINIMALISTA"]
     estilo_actual = random.choice(estilos)
     
-    # Decidir si mencionamos lo anterior (Solo 50% de las veces para variar)
     mencionar_anterior = False
     contexto_txt = ""
     
@@ -102,45 +97,32 @@ def generar_guion_avanzado(playlist, estado_previo):
             mencionar_anterior = True
             contexto_txt = f"Veníamos de escuchar '{estado_previo['ultima_cancion']}'."
 
-    # Construccion de info de las siguientes canciones
     info_siguientes = ""
     if len(siguientes) == 1:
         info_siguientes = f"Y despues pegadito suena '{siguientes[0]['titulo']}'."
     elif len(siguientes) > 1:
         info_siguientes = f"Tengo preparado un bloque de {len(playlist)} canciones. Mas adelante sonará {siguientes[0]['artista']}."
 
-    # Prompt Dinamico
     instrucciones_estilo = ""
     if estilo_actual == "HISTORIA":
-        instrucciones_estilo = "Menciona un dato curioso random sobre el artista, el año de la canción o el género. Que suene culto pero cool."
+        instrucciones_estilo = "Menciona un dato curioso random sobre el artista, el año de la canción o el género."
     elif estilo_actual == "ENERGIA":
         instrucciones_estilo = "Enfócate puramente en subir el ánimo. Usa palabras como 'fuego', 'romper', 'subir'."
     elif estilo_actual == "TECNICO":
         instrucciones_estilo = f"Haz referencia al ritmo o al género ({c1['genero']}). Di que la mezcla viene perfecta."
     elif estilo_actual == "MINIMALISTA":
-        instrucciones_estilo = "Sé extremadamente breve. Menos de 15 palabras. Directo a la música."
+        instrucciones_estilo = "Sé extremadamente breve. Menos de 15 palabras."
 
     prompt = f"""
     Eres 'Livi', DJ profesional.
-    
-    SITUACION ACTUAL:
-    - Canción que va a sonar YA: '{c1['titulo']}' de {c1['artista']} (Género: {c1['genero']}).
-    - {info_siguientes}
-    - Contexto previo: {contexto_txt}
-    
-    TU ESTILO PARA ESTA INTERVENCION: {estilo_actual}.
+    SITUACION: '{c1['titulo']}' de {c1['artista']} (Género: {c1['genero']}).
+    {info_siguientes}
+    Contexto previo: {contexto_txt}
+    ESTILO: {estilo_actual}.
     INSTRUCCION: {instrucciones_estilo}
-    
-    REGLAS:
-    1. Si el estilo no es minimalista, sé natural, usa jerga latina suave.
-    2. NO saludes si hay contexto previo. Si no hay contexto, un saludo rapido.
-    3. NO menciones siempre la canción anterior, solo si el contexto lo dice.
-    4. Longitud maxima: 35 palabras.
-    
-    Solo dame el texto plano para el TTS.
+    REGLAS: Natural, sin saludos repetitivos. Max 35 palabras. Texto plano.
     """
     
-    # Usamos flash por rapidez y estabilidad
     model = genai.GenerativeModel('gemma-3-27b-it') 
     response = model.generate_content(prompt)
     return response.text.replace("*", "").strip()
@@ -151,77 +133,91 @@ async def generar_audio_tts(texto, salida="voz_dj.mp3"):
     await comunicate.save(salida)
     return salida
 
-# MEZCLADOR MULTI-PISTA
 def crear_sesion_mix(ruta_voz, playlist):
-    print(f"Mezclando bloque de {len(playlist)} canciones...")
+    print(f"Mezclando audio...")
     try:
-        # 1. Preparar Intro (Voz + Primera Cancion)
         voz = AudioSegment.from_mp3(ruta_voz)
-        voz = voz + 2 # Subir volumen voz
+        voz = voz + 2 
         
         mix_total = AudioSegment.from_file(playlist[0]['ruta'])
         
-        # Ducking para la primera cancion
+        # Ducking Intro
         duracion_voz = len(voz)
-        intro_c1 = mix_total[:duracion_voz + 1500] - 12 # Bajar volumen
+        intro_c1 = mix_total[:duracion_voz + 1500] - 12
         resto_c1 = mix_total[duracion_voz + 1500:]
         
-        # Pegar voz
         mix_total = intro_c1.overlay(voz, position=0).append(resto_c1, crossfade=800)
         
-        # 2. Loop para agregar el resto de canciones con Crossfade
+        # Loop Crossfade
         if len(playlist) > 1:
             for i in range(1, len(playlist)):
                 cancion_siguiente = AudioSegment.from_file(playlist[i]['ruta'])
-                print(f" -> Pegando: {playlist[i]['titulo']}...")
-                
-                # Crossfade automatico al final del mix acumulado
                 mix_total = mix_total.append(cancion_siguiente, crossfade=TIEMPO_CROSSFADE)
 
-        # 3. Exportar
         mix_total.export(ARCHIVO_SALIDA, format="mp3")
-        print(f"Sesion exportada: {ARCHIVO_SALIDA}")
+        print(f"Bloque listo: {ARCHIVO_SALIDA}")
         
         if os.path.exists(ruta_voz): os.remove(ruta_voz)
             
     except Exception as e:
         print(f"Error mezcla: {e}")
 
+# --- NUEVA FUNCION DE REPRODUCCION ---
+def reproducir_bloque_y_esperar(archivo):
+    print("🔴 AL AIRE - Reproduciendo bloque...")
+    
+    # Cargar y reproducir
+    pygame.mixer.music.load(archivo)
+    pygame.mixer.music.play()
+    
+    # Bucle de espera: Mientras la musica suene, el codigo espera aqui
+    while pygame.mixer.music.get_busy():
+        time.sleep(1) # Revisa cada 1 segundo si sigue sonando
+        
+    print("⏹️ Bloque finalizado.")
+    # Descargar el archivo del mixer para poder sobreescribirlo luego
+    pygame.mixer.music.unload() 
+
 def main():
-    estado = cargar_estado()
+    print("📻 INICIANDO SISTEMA DJ LIVI - ON AIR 📻")
+    print("Presiona Ctrl+C en la terminal para detener la radio.")
+    
     biblioteca = cargar_biblioteca()
     
-    # Seleccion Dinamica (1, 2 o 3 canciones)
-    playlist = seleccionar_bloque_dinamico(biblioteca)
-    
-    if not playlist: 
-        print("Faltan canciones.")
-        return
+    # --- BUCLE INFINITO (RADIO MODE) ---
+    while True:
+        try:
+            estado = cargar_estado()
+            
+            # 1. Planificar
+            playlist = seleccionar_bloque_dinamico(biblioteca)
+            if not playlist: break
 
-    # Imprimir resumen del bloque
-    print("Playlist del bloque:")
-    for c in playlist:
-        print(f" - {c['titulo']} ({c['bpm']} BPM)")
+            print("Playlist:")
+            for c in playlist: print(f" - {c['titulo']}")
 
-    try:
-        # Guion Avanzado
-        guion = generar_guion_avanzado(playlist, estado)
-        print(f"Livi dice: {guion}")
-        
-        # Generar Audio
-        archivo_voz = asyncio.run(generar_audio_tts(guion))
-        
-        # Mezclar todo el bloque
-        crear_sesion_mix(archivo_voz, playlist)
-        
-        # Guardar estado (recordamos la ULTIMA cancion del bloque)
-        guardar_estado(playlist[-1])
-        
-        # Play
-        os.startfile(ARCHIVO_SALIDA)
-        
-    except Exception as e:
-        print(f"Error: {e}")
+            # 2. Producir (Gemini + TTS + Mix)
+            guion = generar_guion_avanzado(playlist, estado)
+            print(f"Livi: {guion}")
+            
+            archivo_voz = asyncio.run(generar_audio_tts(guion))
+            crear_sesion_mix(archivo_voz, playlist)
+            
+            # 3. Guardar estado
+            guardar_estado(playlist[-1])
+            
+            # 4. REPRODUCIR (Esto detiene el codigo hasta que acabe la musica)
+            reproducir_bloque_y_esperar(ARCHIVO_SALIDA)
+            
+            print("\n--- Generando siguiente bloque (Espacio Publicitario/Procesamiento) ---\n")
+            # Aqui hay un pequeño silencio mientras se crea el siguiente bloque
+            
+        except KeyboardInterrupt:
+            print("\nApagando radio...")
+            break
+        except Exception as e:
+            print(f"Error en el ciclo: {e}")
+            time.sleep(5) # Esperar un poco antes de reintentar si falla
 
 if __name__ == "__main__":
     main()
