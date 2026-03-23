@@ -78,6 +78,9 @@ def analizar_biblioteca():
             
             # Detectar BPM
             tempo, _ = librosa.beat.beat_track(y=y, sr=sr)
+            # Extraer el valor si es un arreglo de numpy
+            if isinstance(tempo, np.ndarray):
+                tempo = tempo.item() if tempo.size == 1 else tempo[0]
             bpm = round(float(tempo))
             
             # Detectar Key

@@ -11,3 +11,7 @@ songs/*
 *.wav
 
 entornodj/
+venv/
+.venv/
+env/
+
