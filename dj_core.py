@@ -54,15 +54,22 @@ contador_bloques = 0
 genai.configure(api_key=API_KEY_GEMINI)
 pygame.mixer.init()
 
-# Conexión Hugging Face (Corregida)
-client_hf = None
-print("Conectando con Hugging Face...")
+# Conexión Hugging Face - Qwen3 TTS y Coqui
+client_qwen = None
+print("Conectando con Qwen3 TTS...")
 try:
-    # Quitamos hf_token del constructor para evitar el error
-    client_hf = Client("coqui/xtts") 
-    print("HF Conectado.")
+    client_qwen = Client("Qwen/Qwen3-TTS")
+    print("Qwen3 TTS Conectado.")
 except Exception as e:
-    print(f"HF no disponible: {e}. Se usará solo respaldo.")
+    print(f"Qwen3 TTS no disponible: {e}.")
+
+client_coqui = None
+print("Conectando con Coqui XTTS...")
+try:
+    client_coqui = Client("coqui/xtts") 
+    print("Coqui XTTS Conectado.")
+except Exception as e:
+    print(f"Coqui XTTS no disponible: {e}.")
 
 # --- GESTION DE MEMORIA ---
 def cargar_estado():
@@ -391,12 +398,31 @@ async def generar_audio_inteligente(texto, salida="voz_dj.mp3", params_voz=None)
     if params_voz is None:
         params_voz = obtener_parametros_voz()
     
-    # 1. Intento HF (Clonación)
-    if client_hf and os.path.exists(ARCHIVO_REFERENCIA):
-        print(f"🎙️ Intentando clonar voz (HF)...")
+    # 1. Intento Qwen3 TTS
+    if client_qwen:
+        print(f"🎙️ Intentando generar voz (Qwen3 TTS)...")
         try:
             loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(None, lambda: client_hf.predict(
+            resultado_qwen, estado = await loop.run_in_executor(None, lambda: client_qwen.predict(
+                text=texto,
+                language="Spanish",
+                speaker="Vivian",
+                instruct="Una locutora de radio enérgica, fluida y natural.",
+                model_size="1.7B",
+                api_name="/generate_custom_voice"
+            ))
+            if resultado_qwen and os.path.exists(resultado_qwen):
+                shutil.move(resultado_qwen, salida)
+                return salida
+        except Exception as e:
+            print(f"⚠️ Fallo Qwen3 TTS ({e}). Pasando a respaldo (Coqui)...")
+
+    # 2. Intento Coqui (Clonación)
+    if client_coqui and os.path.exists(ARCHIVO_REFERENCIA):
+        print(f"🎙️ Intentando clonar voz (Coqui XTTS)...")
+        try:
+            loop = asyncio.get_event_loop()
+            result = await loop.run_in_executor(None, lambda: client_coqui.predict(
                 prompt=texto,
                 language=IDIOMA_CLON,
                 audio_file_pth=ARCHIVO_REFERENCIA,
@@ -410,9 +436,9 @@ async def generar_audio_inteligente(texto, salida="voz_dj.mp3", params_voz=None)
             shutil.move(result[1], salida)
             return salida
         except Exception as e:
-            print(f"⚠️ Fallo HF ({e}). Pasando a respaldo...")
+            print(f"⚠️ Fallo Coqui ({e}). Pasando a respaldo (Edge)...")
 
-    # 2. Respaldo Edge-TTS con parámetros dinámicos
+    # 3. Respaldo Edge-TTS con parámetros dinámicos
     print(f"🎙️ Generando voz ({params_voz['info']['pais']}, vel:{params_voz['velocidad']}, tono:{params_voz['tono']})...")
     try:
         comunicate = edge_tts.Communicate(
